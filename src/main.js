@@ -1,0 +1,208 @@
+// LoanVest Hub for Windows. A thin frame around https://hub.loanvestcapital.com:
+//  - the Hub itself loads from the website, so every Lovable publish shows up on the next refresh
+//  - our own pop-ups (the Hub's /desktop-popup page) float over every window when the Hub isn't in front
+//  - lives in the system tray, starts with Windows, shows unread counts, flashes on a call
+//  - updates itself from GitHub Releases in the background
+// Security: the remote site gets no Node access (contextIsolation + sandbox); the preload exposes only a few
+// messages; IPC is accepted only from the Hub's own origin; other sites open in the normal browser.
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, session, shell } = require("electron");
+const path = require("path");
+const fs = require("fs");
+
+const HUB = "https://hub.loanvestcapital.com";
+const HUB_ORIGIN = new URL(HUB).origin;
+// Sign-in pages a Hub feature may open in a pop-up window (Outlook / Google connect).
+const AUTH_HOSTS = ["login.microsoftonline.com", "login.live.com", "accounts.google.com"];
+const ICON = path.join(__dirname, "..", "build", "icon.png");
+const TRAY_ICON = path.join(__dirname, "..", "build", "tray.png");
+
+let win = null;          // the Hub
+let popup = null;        // the pop-up stack
+let tray = null;
+let quitting = false;
+let lastAlerts = [];
+let updateReady = false;
+
+const isHub = (url) => { try { return new URL(url).origin === HUB_ORIGIN; } catch { return false; } };
+const fromHub = (event) => isHub(event.senderFrame?.url ?? "");
+
+// ── Small settings file (window size, first-run) ───────────────────────────────
+const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
+function readSettings() { try { return JSON.parse(fs.readFileSync(settingsFile(), "utf8")); } catch { return {}; } }
+function writeSettings(patch) { try { fs.writeFileSync(settingsFile(), JSON.stringify({ ...readSettings(), ...patch })); } catch { /* ignore */ } }
+
+// ── One copy only ───────────────────────────────────────────────────────────────
+if (!app.requestSingleInstanceLock()) { app.quit(); }
+app.on("second-instance", () => showHub());
+
+app.setAppUserModelId("com.loanvestcapital.hub");
+
+function showHub() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+}
+
+function createHub() {
+  const s = readSettings();
+  const b = s.bounds ?? { width: 1440, height: 900 };
+  win = new BrowserWindow({
+    ...b, minWidth: 1024, minHeight: 640, show: false, title: "LoanVest Hub", icon: ICON,
+    backgroundColor: "#0d1527", autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      backgroundThrottling: false,   // keep the phone and ringtone working while minimized
+      spellcheck: true,
+    },
+  });
+  if (s.maximized) win.maximize();
+  win.loadURL(HUB);
+  const startHidden = process.argv.includes("--hidden");
+  win.once("ready-to-show", () => { if (!startHidden) win.show(); });
+
+  const saveBounds = () => { if (!win.isMaximized() && !win.isMinimized()) writeSettings({ bounds: win.getBounds() }); writeSettings({ maximized: win.isMaximized() }); };
+  win.on("resize", saveBounds); win.on("move", saveBounds);
+
+  // Closing the window keeps the Hub running in the tray (calls still ring). Quit from the tray menu.
+  win.on("close", (e) => {
+    if (quitting) return;
+    e.preventDefault(); win.hide();
+    if (!readSettings().trayTipShown) {
+      tray?.displayBalloon({ title: "LoanVest Hub is still running", content: "Calls and texts still pop up. Quit from this icon.", iconType: "info" });
+      writeSettings({ trayTipShown: true });
+    }
+  });
+  // Pop-ups over other windows only when the Hub isn't the window you're in.
+  win.on("focus", () => { win.flashFrame(false); refreshPopup(); });
+  win.on("blur", refreshPopup);
+  win.on("hide", refreshPopup);
+  win.on("show", refreshPopup);
+  win.on("minimize", refreshPopup);
+
+  // Stay on the Hub. Other links open in the normal browser.
+  win.webContents.on("will-navigate", (e, url) => { if (!isHub(url)) { e.preventDefault(); void shell.openExternal(url); } });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    let host = ""; try { host = new URL(url).hostname; } catch { /* bad url */ }
+    if (isHub(url) || AUTH_HOSTS.includes(host)) {
+      return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } } };
+    }
+    if (/^https?:/.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+}
+
+// ── Pop-up window ───────────────────────────────────────────────────────────────
+const POPUP_W = 400;
+function createPopup() {
+  popup = new BrowserWindow({
+    width: POPUP_W, height: 200, show: false, frame: false, transparent: true, resizable: false, movable: false,
+    skipTaskbar: true, alwaysOnTop: true, focusable: true, hasShadow: false, fullscreenable: false,
+    backgroundColor: "#00000000",
+    webPreferences: { preload: path.join(__dirname, "popup-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
+  });
+  popup.setAlwaysOnTop(true, "screen-saver");
+  popup.setVisibleOnAllWorkspaces(true);
+  popup.loadURL(`${HUB}/desktop-popup`);
+  popup.webContents.on("will-navigate", (e) => e.preventDefault());
+  popup.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  popup.webContents.on("did-finish-load", () => popup.webContents.send("lv:alerts", lastAlerts));
+  popup.on("closed", () => { popup = null; });
+}
+function placePopup(height) {
+  if (!popup) return;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const h = Math.max(40, Math.min(height, wa.height - 24));
+  popup.setBounds({ x: wa.x + wa.width - POPUP_W - 8, y: wa.y + wa.height - h - 8, width: POPUP_W, height: h });
+}
+function hubInFront() { return !!win && win.isVisible() && !win.isMinimized() && win.isFocused(); }
+function refreshPopup() {
+  if (!popup) return;
+  const show = lastAlerts.length > 0 && !hubInFront();
+  if (show && !popup.isVisible()) popup.showInactive();
+  if (!show && popup.isVisible()) popup.hide();
+}
+
+// ── Messages from the Hub (only from the Hub's own pages) ───────────────────────
+ipcMain.on("lv:alerts", (e, list) => {
+  if (!fromHub(e) || e.sender !== win?.webContents || !Array.isArray(list)) return;
+  lastAlerts = list.slice(0, 4);
+  popup?.webContents.send("lv:alerts", lastAlerts);
+  refreshPopup();
+});
+ipcMain.on("lv:badge", (e, count, dataUrl) => {
+  if (!fromHub(e) || e.sender !== win?.webContents) return;
+  const n = Number(count) || 0;
+  try {
+    win.setOverlayIcon(n > 0 && typeof dataUrl === "string" && dataUrl.startsWith("data:image/png") ? nativeImage.createFromDataURL(dataUrl) : null, n > 0 ? `${n} unread` : "");
+  } catch { /* ignore */ }
+  tray?.setToolTip(n > 0 ? `LoanVest Hub · ${n} unread` : "LoanVest Hub");
+});
+ipcMain.on("lv:flash", (e, on) => {
+  if (!fromHub(e) || e.sender !== win?.webContents) return;
+  if (!win.isFocused()) win.flashFrame(!!on); else win.flashFrame(false);
+});
+// From the pop-up window: a button was pressed → the Hub window does the work.
+const ACTIONS = new Set(["answer", "decline", "textInstead", "reply", "open", "call", "dismiss"]);
+ipcMain.on("lv:act", (e, id, action, payload) => {
+  if (!fromHub(e) || e.sender !== popup?.webContents) return;
+  if (typeof id !== "string" || !ACTIONS.has(action)) return;
+  win?.webContents.send("lv:act", id, action, typeof payload === "string" ? payload.slice(0, 1000) : undefined);
+  if (action === "answer" || action === "open" || action === "call") showHub();
+});
+ipcMain.on("lv:resize", (e, height) => {
+  if (!fromHub(e) || e.sender !== popup?.webContents) return;
+  placePopup(Number(height) || 0);
+});
+
+// ── Tray ────────────────────────────────────────────────────────────────────────
+function startsWithWindows() { return app.getLoginItemSettings().openAtLogin; }
+function setStartWithWindows(on) { app.setLoginItemSettings({ openAtLogin: on, args: ["--hidden"] }); }
+function buildTrayMenu() {
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open LoanVest Hub", click: showHub },
+    { type: "separator" },
+    { label: "Start with Windows", type: "checkbox", checked: startsWithWindows(), click: (i) => { setStartWithWindows(i.checked); } },
+    updateReady
+      ? { label: "Restart to update", click: () => { quitting = true; require("electron-updater").autoUpdater.quitAndInstall(); } }
+      : { label: `Version ${app.getVersion()}`, enabled: false },
+    { type: "separator" },
+    { label: "Quit LoanVest Hub", click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(TRAY_ICON));
+  tray.setToolTip("LoanVest Hub");
+  tray.on("click", showHub);
+  buildTrayMenu();
+}
+
+// ── Updates (GitHub Releases of LoanVest-Capital/loanvest-desktop) ───────────────
+function setupUpdates() {
+  if (!app.isPackaged) return;
+  const { autoUpdater } = require("electron-updater");
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on("update-downloaded", () => { updateReady = true; buildTrayMenu(); });
+  autoUpdater.on("error", () => { /* try again next time */ });
+  const check = () => autoUpdater.checkForUpdates().catch(() => undefined);
+  check();
+  setInterval(check, 4 * 60 * 60 * 1000);
+}
+
+app.whenReady().then(() => {
+  // Microphone (phone), notifications and clipboard for the Hub only.
+  const allowed = new Set(["media", "notifications", "clipboard-sanitized-write", "clipboard-read", "fullscreen"]);
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => cb(isHub(details.requestingUrl || wc.getURL()) && allowed.has(perm)));
+  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => isHub(origin || wc?.getURL() || "") && allowed.has(perm));
+
+  if (!readSettings().firstRunDone) { setStartWithWindows(true); writeSettings({ firstRunDone: true }); }
+  createHub();
+  createPopup();
+  createTray();
+  setupUpdates();
+  screen.on("display-metrics-changed", () => { if (popup) placePopup(popup.getBounds().height); });
+});
+
+app.on("before-quit", () => { quitting = true; });
+app.on("window-all-closed", () => { /* stay in the tray */ });
