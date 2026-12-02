@@ -5,7 +5,7 @@
 //  - updates itself from GitHub Releases in the background
 // Security: the remote site gets no Node access (contextIsolation + sandbox); the preload exposes only a few
 // messages; IPC is accepted only from the Hub's own origin; other sites open in the normal browser.
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, session, shell } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, powerMonitor, screen, session, shell } = require("electron");
 const path = require("path");
 const fs = require("fs");
 
@@ -142,6 +142,8 @@ ipcMain.on("lv:flash", (e, on) => {
   if (!fromHub(e) || e.sender !== win?.webContents) return;
   if (!win.isFocused()) win.flashFrame(!!on); else win.flashFrame(false);
 });
+// How long this computer has been idle, so the Hub knows whether you're at it (browser tabs stay quiet only then).
+ipcMain.handle("lv:idle", (e) => (fromHub(e) && e.sender === win?.webContents ? powerMonitor.getSystemIdleTime() : 0));
 // From the pop-up window: a button was pressed → the Hub window does the work.
 const ACTIONS = new Set(["answer", "decline", "textInstead", "reply", "open", "call", "dismiss"]);
 ipcMain.on("lv:act", (e, id, action, payload) => {
