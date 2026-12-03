@@ -206,6 +206,32 @@ ipcMain.handle("lv:files-prepare", (e, list) => {
     } catch { return null; }
   });
 });
+// 1.0.9: the app downloads the files itself, in parallel (much faster than passing bytes from the page). Only signed
+// Supabase Storage links are accepted, so this can't be pointed at anything else.
+const okStorageUrl = (u) => { try { const x = new URL(String(u)); return x.protocol === "https:" && x.hostname.endsWith(".supabase.co") && x.pathname.startsWith("/storage/v1/object/sign/"); } catch { return false; } };
+function writeDragFile(name, buf) {
+  const dir = path.join(dragDir(), crypto.randomUUID());
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, safeName(name));
+  fs.writeFileSync(file, buf);
+  const token = crypto.randomUUID();
+  prepared.set(token, { file, at: Date.now() });
+  return token;
+}
+ipcMain.handle("lv:files-fetch", async (e, list) => {
+  if (!fromHub(e) || e.sender !== win?.webContents || !Array.isArray(list) || list.length > 200) return [];
+  const { net } = require("electron");
+  return Promise.all(list.map(async (f) => {
+    try {
+      if (!okStorageUrl(f?.url)) return null;
+      const r = await net.fetch(String(f.url));
+      if (!r.ok) return null;
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!buf.length || buf.length > 75 * 1024 * 1024) return null;
+      return writeDragFile(f.name, buf);
+    } catch { return null; }
+  }));
+});
 const filesFor = (tokens) => (Array.isArray(tokens) ? tokens.slice(0, 200).map((t) => prepared.get(String(t))?.file).filter((f) => f && fs.existsSync(f)) : []);
 ipcMain.on("lv:files-drag", (e, tokens) => {
   if (!fromHub(e) || e.sender !== win?.webContents) return;
