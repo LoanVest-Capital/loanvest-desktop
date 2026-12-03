@@ -60,6 +60,8 @@ function createHub() {
   });
   if (s.maximized) win.maximize();
   win.loadURL(HUB);
+  // When the Hub (re)loads, reload the pop-up window too so it always has the newest published design.
+  win.webContents.on("did-finish-load", () => { if (popup && !popup.isVisible()) popup.webContents.reloadIgnoringCache(); });
   const startHidden = process.argv.includes("--hidden");
   win.once("ready-to-show", () => { if (!startHidden) win.show(); });
 
@@ -205,6 +207,8 @@ app.whenReady().then(() => {
   createPopup();
   createTray();
   setupUpdates();
+  // Pick up a new publish even if nobody refreshes the Hub all day (only while no pop-up is showing).
+  setInterval(() => { if (popup && !popup.isVisible() && lastAlerts.length === 0) popup.webContents.reloadIgnoringCache(); }, 30 * 60 * 1000);
   screen.on("display-metrics-changed", () => { if (popup) placePopup(popup.getBounds().height); });
 });
 
