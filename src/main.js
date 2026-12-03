@@ -36,6 +36,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); }
 app.on("second-instance", () => showHub());
 
 app.setAppUserModelId("com.loanvestcapital.hub");
+// Calls must ring even before anyone clicks in the window (browsers normally block sound until a click).
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 function showHub() {
   if (!win) return;
