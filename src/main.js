@@ -60,6 +60,17 @@ function createHub() {
   });
   if (s.maximized) win.maximize();
   win.loadURL(HUB);
+  // Zoom like Chrome: Ctrl + / Ctrl - / Ctrl 0 and Ctrl + mouse wheel. Remembered between launches.
+  const applyZoom = (f) => { const z = Math.min(2, Math.max(0.5, Math.round(f * 100) / 100)); win.webContents.setZoomFactor(z); writeSettings({ zoom: z }); };
+  win.webContents.on("did-finish-load", () => { const z = readSettings().zoom; if (typeof z === "number") win.webContents.setZoomFactor(z); });
+  win.webContents.on("before-input-event", (e, input) => {
+    if (input.type !== "keyDown" || !(input.control || input.meta)) return;
+    const f = win.webContents.getZoomFactor();
+    if (input.key === "=" || input.key === "+") { e.preventDefault(); applyZoom(f + 0.1); }
+    else if (input.key === "-") { e.preventDefault(); applyZoom(f - 0.1); }
+    else if (input.key === "0") { e.preventDefault(); applyZoom(1); }
+  });
+  win.webContents.on("zoom-changed", (_e, dir) => { const f = win.webContents.getZoomFactor(); applyZoom(dir === "in" ? f + 0.1 : f - 0.1); });
   // When the Hub (re)loads, reload the pop-up window too so it always has the newest published design.
   win.webContents.on("did-finish-load", () => { if (popup && !popup.isVisible()) popup.webContents.reloadIgnoringCache(); });
   const startHidden = process.argv.includes("--hidden");
@@ -168,6 +179,11 @@ function buildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open LoanVest Hub", click: showHub },
     { type: "separator" },
+    { label: "Zoom", submenu: [
+      { label: "Bigger   (Ctrl +)", click: () => win && win.webContents.setZoomFactor(Math.min(2, win.webContents.getZoomFactor() + 0.1)) },
+      { label: "Smaller  (Ctrl -)", click: () => win && win.webContents.setZoomFactor(Math.max(0.5, win.webContents.getZoomFactor() - 0.1)) },
+      { label: "Actual size  (Ctrl 0)", click: () => win && win.webContents.setZoomFactor(1) },
+    ] },
     { label: "Start with Windows", type: "checkbox", checked: startsWithWindows(), click: (i) => { setStartWithWindows(i.checked); } },
     updateReady
       ? { label: "Restart to update", click: () => { quitting = true; require("electron-updater").autoUpdater.quitAndInstall(); } }
