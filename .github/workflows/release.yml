@@ -22,12 +22,14 @@ jobs:
           v="v$(node -p "require('./package.json').version")"
           echo "tag=$v" >> "$GITHUB_OUTPUT"
           if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
-      - name: Tag this version (GitHub only publishes a release for an existing tag)
+      - name: Create the release (the build then uploads the installer into it)
         if: steps.check.outputs.new == 'true'
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git tag "${{ steps.check.outputs.tag }}"
-          git push origin "${{ steps.check.outputs.tag }}"
+          t="${{ steps.check.outputs.tag }}"
+          gh release create "$t" --target "$GITHUB_SHA" --title "${t#v}" --notes "Automatic release"
       - uses: actions/setup-node@v4
         if: steps.check.outputs.new == 'true'
         with:
