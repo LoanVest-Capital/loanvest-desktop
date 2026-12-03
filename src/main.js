@@ -206,6 +206,14 @@ function setupUpdates() {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on("update-downloaded", () => { updateReady = true; buildTrayMenu(); });
+  // Install updates by themselves: once one is downloaded, restart quietly the first time the computer has
+  // been idle 20+ minutes and nothing is ringing or showing (overnight, lunch). Nobody has to click anything.
+  setInterval(() => {
+    if (!updateReady || lastAlerts.length > 0) return;
+    if (powerMonitor.getSystemIdleTime() < 20 * 60) return;
+    quitting = true;
+    autoUpdater.quitAndInstall(true, true);
+  }, 5 * 60 * 1000);
   autoUpdater.on("error", () => { /* try again next time */ });
   const check = () => autoUpdater.checkForUpdates().catch(() => undefined);
   check();

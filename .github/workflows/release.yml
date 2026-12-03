@@ -1,9 +1,10 @@
-# Builds the Windows installer and publishes it as a GitHub Release when a version tag (v1.0.0, v1.0.1…) is pushed.
-# The installed app checks these releases and updates itself.
+# Publishes the Windows installer automatically: every push to main whose package.json version has no
+# release yet gets built and released (no manual "Draft a release" step). Installed apps then update
+# themselves in the background.
 name: Release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -12,10 +13,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Is this version already released?
+        id: check
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.new == 'true'
         with:
           node-version: 22
-      - run: npm install
-      - run: npx electron-builder --win --publish always
+      - if: steps.check.outputs.new == 'true'
+        run: npm install
+      - if: steps.check.outputs.new == 'true'
+        run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

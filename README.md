@@ -6,10 +6,11 @@ publishing in Lovable updates it right away. This app only adds: pop-ups over ev
 and automatic updates.
 
 ## Release a new version
-1. Change `version` in `package.json` (for example 1.0.1) and commit.
-2. In GitHub, create a release with tag `v1.0.1` (Releases → Draft a new release → choose a tag → type `v1.0.1`
-   → Create new tag → Publish). GitHub builds `LoanVest-Hub-Setup-1.0.1.exe` and attaches it (about 5 minutes).
-3. Installed apps download it in the background and switch over the next time they restart.
+1. Change `version` in `package.json` (for example 1.0.6) and push.
+2. That's it: GitHub builds `LoanVest-Hub-Setup-1.0.6.exe` and publishes the release by itself (about 5 minutes).
+3. Installed apps download it in the background and install it the next time the computer sits idle for 20 minutes (or on the next restart).
+
+Changes to the Hub itself never need this; they go live with every Lovable publish.
 
 ## Security
 The website runs with no Node access (context isolation + sandbox). The preload scripts expose only a few
