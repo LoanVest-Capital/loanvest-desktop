@@ -172,6 +172,63 @@ ipcMain.on("lv:resize", (e, height) => {
   placePopup(Number(height) || 0);
 });
 
+// ── Real-file drag out of the Hub (submission window → lender portal) ──────────────
+// The Hub sends file bytes it already downloaded (the user's own access); they're written to a private temp folder
+// and the Hub gets back opaque tokens. Only paths this code created can ever be dragged or saved. Files are deleted
+// after 2 hours (the portal may read them a little after the drop), on quit, and on the next start.
+const crypto = require("crypto");
+const dragDir = () => path.join(app.getPath("temp"), "loanvest-drag");
+const DRAG_TTL_MS = 2 * 60 * 60 * 1000;
+const prepared = new Map();   // token → { file, at }
+const safeName = (n) => (path.basename(String(n || "")).replace(/[<>:"/\\|?*\x00-\x1F]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "document");
+function sweepDragFiles(all) {
+  const now = Date.now();
+  for (const [t, v] of prepared) if (all || now - v.at > DRAG_TTL_MS) { try { fs.rmSync(path.dirname(v.file), { recursive: true, force: true }); } catch { /* ignore */ } prepared.delete(t); }
+  if (all) { try { fs.rmSync(dragDir(), { recursive: true, force: true }); } catch { /* ignore */ } }
+}
+let dragIcon = null;
+const getDragIcon = () => (dragIcon ??= nativeImage.createFromPath(ICON).resize({ width: 32, height: 32 }));
+ipcMain.handle("lv:files-prepare", (e, list) => {
+  if (!fromHub(e) || e.sender !== win?.webContents || !Array.isArray(list) || list.length > 200) return [];
+  let total = 0;
+  return list.map((f) => {
+    try {
+      const buf = Buffer.from(f?.data instanceof ArrayBuffer ? new Uint8Array(f.data) : f?.data ?? []);
+      total += buf.length;
+      if (!buf.length || buf.length > 75 * 1024 * 1024 || total > 600 * 1024 * 1024) return null;
+      const dir = path.join(dragDir(), crypto.randomUUID());   // one folder per file keeps the real file name
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, safeName(f.name));
+      fs.writeFileSync(file, buf);
+      const token = crypto.randomUUID();
+      prepared.set(token, { file, at: Date.now() });
+      return token;
+    } catch { return null; }
+  });
+});
+const filesFor = (tokens) => (Array.isArray(tokens) ? tokens.slice(0, 200).map((t) => prepared.get(String(t))?.file).filter((f) => f && fs.existsSync(f)) : []);
+ipcMain.on("lv:files-drag", (e, tokens) => {
+  if (!fromHub(e) || e.sender !== win?.webContents) return;
+  const files = filesFor(tokens);
+  if (!files.length) return;
+  try { e.sender.startDrag({ file: files[0], files, icon: getDragIcon() }); } catch { /* ignore */ }
+});
+ipcMain.handle("lv:files-save", (e, tokens, folder) => {
+  if (!fromHub(e) || e.sender !== win?.webContents) return 0;
+  const files = filesFor(tokens);
+  if (!files.length) return 0;
+  const dir = path.join(app.getPath("downloads"), safeName(folder || "LoanVest"));
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of files) {
+    const base = path.basename(f), ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
+    let out = path.join(dir, base), i = 2;
+    while (fs.existsSync(out)) out = path.join(dir, `${stem} (${i++})${ext}`);
+    fs.copyFileSync(f, out);
+  }
+  shell.openPath(dir);
+  return files.length;
+});
+
 // ── Tray ────────────────────────────────────────────────────────────────────────
 function startsWithWindows() { return app.getLoginItemSettings().openAtLogin; }
 function setStartWithWindows(on) { app.setLoginItemSettings({ openAtLogin: on, args: ["--hidden"] }); }
@@ -231,10 +288,13 @@ app.whenReady().then(() => {
   createPopup();
   createTray();
   setupUpdates();
+  sweepDragFiles(true);
+  setInterval(() => sweepDragFiles(false), 10 * 60 * 1000);
   // Pick up a new publish even if nobody refreshes the Hub all day (only while no pop-up is showing).
   setInterval(() => { if (popup && !popup.isVisible() && lastAlerts.length === 0) popup.webContents.reloadIgnoringCache(); }, 30 * 60 * 1000);
   screen.on("display-metrics-changed", () => { if (popup) placePopup(popup.getBounds().height); });
 });
 
 app.on("before-quit", () => { quitting = true; });
+app.on("will-quit", () => sweepDragFiles(true));
 app.on("window-all-closed", () => { /* stay in the tray */ });
