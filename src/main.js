@@ -23,6 +23,7 @@ let quitting = false;
 let lastAlerts = [];
 let updateReady = false;
 
+const IS_MAC = process.platform === "darwin";
 const isHub = (url) => { try { return new URL(url).origin === HUB_ORIGIN; } catch { return false; } };
 const fromHub = (event) => isHub(event.senderFrame?.url ?? "");
 
@@ -35,7 +36,7 @@ function writeSettings(patch) { try { fs.writeFileSync(settingsFile(), JSON.stri
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 app.on("second-instance", () => showHub());
 
-app.setAppUserModelId("com.loanvestcapital.hub");
+if (!IS_MAC) app.setAppUserModelId("com.loanvestcapital.hub");   // Windows: taskbar grouping + notifications
 // Calls must ring even before anyone clicks in the window (browsers normally block sound until a click).
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
@@ -128,7 +129,7 @@ function placePopup(height) {
   if (!popup) return;
   const wa = screen.getPrimaryDisplay().workArea;
   const h = Math.max(40, Math.min(height, wa.height - 24));
-  popup.setBounds({ x: wa.x + wa.width - POPUP_W - 8, y: wa.y + wa.height - h - 8, width: POPUP_W, height: h });
+  popup.setBounds({ x: wa.x + wa.width - POPUP_W - 8, y: IS_MAC ? wa.y + 8 : wa.y + wa.height - h - 8, width: POPUP_W, height: h });
 }
 function hubInFront() { return !!win && win.isVisible() && !win.isMinimized() && win.isFocused(); }
 function refreshPopup() {
@@ -149,12 +150,14 @@ ipcMain.on("lv:badge", (e, count, dataUrl) => {
   if (!fromHub(e) || e.sender !== win?.webContents) return;
   const n = Number(count) || 0;
   try {
-    win.setOverlayIcon(n > 0 && typeof dataUrl === "string" && dataUrl.startsWith("data:image/png") ? nativeImage.createFromDataURL(dataUrl) : null, n > 0 ? `${n} unread` : "");
+    if (IS_MAC) app.dock?.setBadge(n > 0 ? String(n > 99 ? "99+" : n) : "");
+    else win.setOverlayIcon(n > 0 && typeof dataUrl === "string" && dataUrl.startsWith("data:image/png") ? nativeImage.createFromDataURL(dataUrl) : null, n > 0 ? `${n} unread` : "");
   } catch { /* ignore */ }
   tray?.setToolTip(n > 0 ? `LoanVest Hub · ${n} unread` : "LoanVest Hub");
 });
 ipcMain.on("lv:flash", (e, on) => {
   if (!fromHub(e) || e.sender !== win?.webContents) return;
+  if (IS_MAC) { if (on && !win.isFocused()) app.dock?.bounce("critical"); return; }
   if (!win.isFocused()) win.flashFrame(!!on); else win.flashFrame(false);
 });
 // How long this computer has been idle, so the Hub knows whether you're at it (browser tabs stay quiet only then).
@@ -257,17 +260,18 @@ ipcMain.handle("lv:files-save", (e, tokens, folder) => {
 
 // ── Tray ────────────────────────────────────────────────────────────────────────
 function startsWithWindows() { return app.getLoginItemSettings().openAtLogin; }
-function setStartWithWindows(on) { app.setLoginItemSettings({ openAtLogin: on, args: ["--hidden"] }); }
+const MOD = IS_MAC ? "Cmd" : "Ctrl";
+function setStartWithWindows(on) { app.setLoginItemSettings(IS_MAC ? { openAtLogin: on, openAsHidden: true } : { openAtLogin: on, args: ["--hidden"] }); }
 function buildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open LoanVest Hub", click: showHub },
     { type: "separator" },
     { label: "Zoom", submenu: [
-      { label: "Bigger   (Ctrl +)", click: () => win && win.webContents.setZoomFactor(Math.min(2, win.webContents.getZoomFactor() + 0.1)) },
-      { label: "Smaller  (Ctrl -)", click: () => win && win.webContents.setZoomFactor(Math.max(0.5, win.webContents.getZoomFactor() - 0.1)) },
-      { label: "Actual size  (Ctrl 0)", click: () => win && win.webContents.setZoomFactor(1) },
+      { label: `Bigger   (${MOD} +)`, click: () => win && win.webContents.setZoomFactor(Math.min(2, win.webContents.getZoomFactor() + 0.1)) },
+      { label: `Smaller  (${MOD} -)`, click: () => win && win.webContents.setZoomFactor(Math.max(0.5, win.webContents.getZoomFactor() - 0.1)) },
+      { label: `Actual size  (${MOD} 0)`, click: () => win && win.webContents.setZoomFactor(1) },
     ] },
-    { label: "Start with Windows", type: "checkbox", checked: startsWithWindows(), click: (i) => { setStartWithWindows(i.checked); } },
+    { label: IS_MAC ? "Open at login" : "Start with Windows", type: "checkbox", checked: startsWithWindows(), click: (i) => { setStartWithWindows(i.checked); } },
     updateReady
       ? { label: "Restart to update", click: () => { quitting = true; require("electron-updater").autoUpdater.quitAndInstall(); } }
       : { label: `Version ${app.getVersion()}`, enabled: false },
@@ -276,7 +280,9 @@ function buildTrayMenu() {
   ]));
 }
 function createTray() {
-  tray = new Tray(nativeImage.createFromPath(TRAY_ICON));
+  const img = nativeImage.createFromPath(TRAY_ICON);
+  if (IS_MAC) img.setTemplateImage(true);   // menu-bar icon follows light/dark mode
+  tray = new Tray(IS_MAC ? img.resize({ width: 18, height: 18 }) : img);
   tray.setToolTip("LoanVest Hub");
   tray.on("click", showHub);
   buildTrayMenu();
@@ -310,6 +316,11 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => isHub(origin || wc?.getURL() || "") && allowed.has(perm));
 
   if (!readSettings().firstRunDone) { setStartWithWindows(true); writeSettings({ firstRunDone: true }); }
+  // Mac: copy, paste, undo, select all and Cmd+Q only work with an app menu.
+  if (IS_MAC) Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: "appMenu", submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { type: "separator" }, { label: "Quit LoanVest Hub", accelerator: "Cmd+Q", click: () => { quitting = true; app.quit(); } }] },
+    { role: "editMenu" }, { role: "windowMenu" },
+  ]));
   createHub();
   createPopup();
   createTray();
@@ -324,3 +335,4 @@ app.whenReady().then(() => {
 app.on("before-quit", () => { quitting = true; });
 app.on("will-quit", () => sweepDragFiles(true));
 app.on("window-all-closed", () => { /* stay in the tray */ });
+app.on("activate", () => showHub());   // Mac: clicking the Dock icon brings the Hub back

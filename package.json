@@ -1,7 +1,7 @@
 {
   "name": "loanvest-desktop",
   "productName": "LoanVest Hub",
-  "version": "1.0.9",
+  "version": "2.0.0",
   "description": "LoanVest Hub for Windows",
   "author": "LoanVest Capital",
   "private": true,
@@ -27,7 +27,7 @@
     "nsis": {
       "oneClick": true,
       "perMachine": false,
-      "artifactName": "LoanVest-Hub-Setup-${version}.${ext}",
+      "artifactName": "LoanVest-Hub-Setup.${ext}",
       "shortcutName": "LoanVest Hub"
     },
     "publish": [
@@ -37,13 +37,36 @@
         "repo": "loanvest-desktop",
         "releaseType": "release"
       }
-    ]
+    ],
+    "asar": true,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "loadBrowserProcessSpecificV8Snapshot": false,
+      "grantFileProtocolExtraPrivileges": false
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.business",
+      "icon": "build/icon.png",
+      "hardenedRuntime": true,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "LoanVest Hub uses the microphone for phone calls."
+      }
+    }
   },
   "dependencies": {
     "electron-updater": "^6.6.2"
   },
   "devDependencies": {
-    "electron": "latest",
-    "electron-builder": "^26.0.12"
+    "electron": "45.6.1",
+    "electron-builder": "26.0.12"
   }
 }
